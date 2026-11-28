@@ -9,14 +9,8 @@ import { analyzePose, RepCounter } from '@/components/ExerciseAnalyzer';
 import { EXERCISES, EXERCISE_LIST, getExerciseData } from '@/lib/exercises';
 import { saveSession } from '@/lib/progressStore';
 
-function WorkoutContent() {
+function WorkoutContent({ urlExerciseId, urlExerciseName, urlMuscleGroup }) {
   const router = useRouter();
-  const searchParams = useSearchParams();
-
-  // Get exercise from URL params (from selection page) or default to sidebar selection
-  const urlExerciseId = searchParams.get('exercise');
-  const urlExerciseName = searchParams.get('name');
-  const urlMuscleGroup = searchParams.get('muscle');
 
   const hasCustomExercise = !!urlExerciseName;
 
@@ -24,13 +18,6 @@ function WorkoutContent() {
     if (urlExerciseId) return urlExerciseId;
     return 'squat';
   });
-
-  // Sync selectedExercise if URL query parameter changes
-  useEffect(() => {
-    if (urlExerciseId) {
-      setSelectedExercise(urlExerciseId);
-    }
-  }, [urlExerciseId]);
 
   const [isWorkoutActive, setIsWorkoutActive] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
@@ -656,6 +643,22 @@ function WorkoutContent() {
   );
 }
 
+function WorkoutParamsWrapper() {
+  const searchParams = useSearchParams();
+  const urlExerciseId = searchParams.get('exercise');
+  const urlExerciseName = searchParams.get('name');
+  const urlMuscleGroup = searchParams.get('muscle');
+
+  return (
+    <WorkoutContent
+      key={urlExerciseId || 'default'}
+      urlExerciseId={urlExerciseId}
+      urlExerciseName={urlExerciseName}
+      urlMuscleGroup={urlMuscleGroup}
+    />
+  );
+}
+
 export default function WorkoutPage() {
   return (
     <Suspense fallback={
@@ -666,7 +669,7 @@ export default function WorkoutPage() {
         </div>
       </div>
     }>
-      <WorkoutContent />
+      <WorkoutParamsWrapper />
     </Suspense>
   );
 }

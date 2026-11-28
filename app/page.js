@@ -1,24 +1,18 @@
 'use client';
 
-import { useState, useEffect } from 'react';
 import Link from 'next/link';
-import { FiZap, FiActivity, FiTarget, FiTrendingUp, FiClock, FiAward } from 'react-icons/fi';
+import { FiZap, FiActivity, FiTarget, FiClock, FiAward } from 'react-icons/fi';
 import { getStats, getRecentSessions, hasProfile } from '@/lib/progressStore';
 import { EXERCISES } from '@/lib/exercises';
+import { useIsClient } from '@/lib/useIsClient';
 
 export default function Dashboard() {
-  const [stats, setStats] = useState(null);
-  const [recent, setRecent] = useState([]);
-  const [mounted, setMounted] = useState(false);
+  const isClient = useIsClient();
 
-  useEffect(() => {
-    setMounted(true);
-    setStats(getStats());
-    setRecent(getRecentSessions(5));
-  }, []);
+  if (!isClient) return null;
 
-  if (!mounted) return null;
-
+  const stats = getStats();
+  const recent = getRecentSessions(5);
   const profileExists = hasProfile();
 
   return (

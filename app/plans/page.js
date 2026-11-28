@@ -1,13 +1,14 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import Link from 'next/link';
 import { FiZap, FiClock, FiTarget, FiUser } from 'react-icons/fi';
 import UserProfileForm from '@/components/UserProfileForm';
 import ExerciseCard from '@/components/ExerciseCard';
 import { generateAllPlans } from '@/lib/workoutGenerator';
 import { getProfile, hasProfile, calculateHealthMetrics } from '@/lib/progressStore';
-import { EXERCISES, EXERCISE_LIST, DIFFICULTY_MAP } from '@/lib/exercises';
+import { EXERCISE_LIST, DIFFICULTY_MAP } from '@/lib/exercises';
+import { useIsClient } from '@/lib/useIsClient';
 
 const FOCUS_OPTIONS = [
   { id: 'all', label: 'All Plans', emoji: '🏋️' },
@@ -19,22 +20,16 @@ const FOCUS_OPTIONS = [
 ];
 
 export default function PlansPage() {
-  const [showProfile, setShowProfile] = useState(false);
-  const [profile, setProfile] = useState(null);
-  const [plans, setPlans] = useState([]);
-  const [activeFilter, setActiveFilter] = useState('all');
-  const [mounted, setMounted] = useState(false);
+  const isClient = useIsClient();
+  if (!isClient) return null;
+  return <PlansContent />;
+}
 
-  useEffect(() => {
-    setMounted(true);
-    const p = getProfile();
-    setProfile(p);
-    if (hasProfile()) {
-      setPlans(generateAllPlans(p));
-    } else {
-      setShowProfile(true);
-    }
-  }, []);
+function PlansContent() {
+  const [profile, setProfile] = useState(() => getProfile());
+  const [showProfile, setShowProfile] = useState(() => !hasProfile());
+  const [plans, setPlans] = useState(() => (hasProfile() ? generateAllPlans(getProfile()) : []));
+  const [activeFilter, setActiveFilter] = useState('all');
 
   const handleProfileSave = (saved) => {
     setProfile(saved);
@@ -45,8 +40,6 @@ export default function PlansPage() {
   const filteredPlans = activeFilter === 'all'
     ? plans
     : plans.filter(p => p.focus === activeFilter);
-
-  if (!mounted) return null;
 
   return (
     <div>

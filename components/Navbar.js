@@ -1,9 +1,10 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { FiHome, FiActivity, FiList, FiTrendingUp, FiMenu, FiX, FiZap, FiDollarSign, FiUser } from 'react-icons/fi';
+import { useIsClient } from '@/lib/useIsClient';
 
 const NAV_ITEMS = [
   { href: '/', label: 'Dashboard', icon: FiHome },
@@ -16,18 +17,11 @@ const NAV_ITEMS = [
 
 export default function Navbar() {
   const pathname = usePathname();
-  const [mobileOpen, setMobileOpen] = useState(false);
-  const [mounted, setMounted] = useState(false);
+  const isClient = useIsClient();
+  const [openPath, setOpenPath] = useState(null);
+  const mobileOpen = openPath === pathname;
 
-  useEffect(() => {
-    setMounted(true);
-  }, []);
-
-  useEffect(() => {
-    setMobileOpen(false);
-  }, [pathname]);
-
-  if (!mounted) return null;
+  if (!isClient) return null;
 
   return (
     <>
@@ -37,7 +31,7 @@ export default function Navbar() {
           <FiZap style={{ color: 'var(--accent-blue)' }} />
           <span>FROZYN</span>
         </div>
-        <button className="mobile-menu-btn" onClick={() => setMobileOpen(!mobileOpen)}>
+        <button className="mobile-menu-btn" onClick={() => setOpenPath(mobileOpen ? null : pathname)}>
           {mobileOpen ? <FiX size={22} /> : <FiMenu size={22} />}
         </button>
       </div>
@@ -86,7 +80,7 @@ export default function Navbar() {
 
       {/* Overlay for mobile */}
       {mobileOpen && (
-        <div className="sidebar-overlay" onClick={() => setMobileOpen(false)} />
+        <div className="sidebar-overlay" onClick={() => setOpenPath(null)} />
       )}
 
       <style jsx>{`

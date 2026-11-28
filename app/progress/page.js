@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import { FiDownload, FiTrash2 } from 'react-icons/fi';
 import { BarChart, LineChart, RadialProgress } from '@/components/Charts';
 import {
@@ -15,22 +15,23 @@ import {
   clearAllData,
 } from '@/lib/progressStore';
 import { EXERCISES } from '@/lib/exercises';
+import { useIsClient } from '@/lib/useIsClient';
 
 export default function ProgressPage() {
-  const [stats, setStats] = useState(null);
-  const [weeklyData, setWeeklyData] = useState([]);
-  const [calendar, setCalendar] = useState(null);
-  const [formHistory, setFormHistory] = useState([]);
-  const [achievements, setAchievements] = useState([]);
-  const [records, setRecords] = useState({});
-  const [sessions, setSessions] = useState([]);
-  const [activeTab, setActiveTab] = useState('overview');
-  const [mounted, setMounted] = useState(false);
+  const isClient = useIsClient();
+  if (!isClient) return null;
+  return <ProgressContent />;
+}
 
-  useEffect(() => {
-    setMounted(true);
-    refreshData();
-  }, []);
+function ProgressContent() {
+  const [stats, setStats] = useState(() => getStats());
+  const [weeklyData, setWeeklyData] = useState(() => getWeeklyChartData());
+  const [calendar, setCalendar] = useState(() => getMonthCalendarData());
+  const [formHistory, setFormHistory] = useState(() => getFormScoreHistory());
+  const [achievements, setAchievements] = useState(() => getAllAchievementDefs());
+  const [records, setRecords] = useState(() => getRecords());
+  const [sessions, setSessions] = useState(() => getSessions());
+  const [activeTab, setActiveTab] = useState('overview');
 
   const refreshData = () => {
     setStats(getStats());
@@ -59,8 +60,6 @@ export default function ProgressPage() {
       refreshData();
     }
   };
-
-  if (!mounted) return null;
 
   return (
     <div>

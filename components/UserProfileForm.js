@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useRef } from 'react';
+import { useState, useRef } from 'react';
 import { saveProfile, getProfile, calculateHealthMetrics } from '@/lib/progressStore';
 import { FiUser, FiHeart, FiActivity, FiCoffee, FiSun, FiTarget, FiEdit3, FiCheck, FiX, FiPlus } from 'react-icons/fi';
 
@@ -211,12 +211,6 @@ export default function UserProfileForm({ onSave, initialData, defaultTab }) {
   const [form, setForm] = useState({ ...existing });
   const [activeTab, setActiveTab] = useState(defaultTab || 'basic');
   const [saved, setSaved] = useState(false);
-
-  useEffect(() => {
-    if (initialData) {
-      setForm(prev => ({ ...prev, ...initialData }));
-    }
-  }, [initialData]);
 
   const metrics = calculateHealthMetrics(form);
 

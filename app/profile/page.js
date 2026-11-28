@@ -1,32 +1,24 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useMemo } from 'react';
 import { FiUser, FiEdit3, FiClock } from 'react-icons/fi';
 import UserProfileForm from '@/components/UserProfileForm';
 import { getProfile, hasProfile, calculateHealthMetrics } from '@/lib/progressStore';
+import { useIsClient } from '@/lib/useIsClient';
 
 export default function ProfilePage() {
-  const [profile, setProfile] = useState(null);
-  const [metrics, setMetrics] = useState(null);
-  const [mounted, setMounted] = useState(false);
+  const isClient = useIsClient();
+  if (!isClient) return null;
+  return <ProfileContent />;
+}
 
-  useEffect(() => {
-    setMounted(true);
-    loadProfile();
-  }, []);
-
-  const loadProfile = () => {
-    const p = getProfile();
-    setProfile(p);
-    setMetrics(calculateHealthMetrics(p));
-  };
+function ProfileContent() {
+  const [profile, setProfile] = useState(() => getProfile());
+  const metrics = useMemo(() => calculateHealthMetrics(profile), [profile]);
 
   const handleSave = (saved) => {
     setProfile(saved);
-    setMetrics(calculateHealthMetrics(saved));
   };
-
-  if (!mounted) return null;
 
   const profileExists = hasProfile();
   const genderLabel = { male: '♂️ Male', female: '♀️ Female', other: '⚧️ Other' }[profile?.gender] || '';
