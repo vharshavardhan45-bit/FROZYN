@@ -212,6 +212,12 @@ export default function UserProfileForm({ onSave, initialData, defaultTab }) {
   const [activeTab, setActiveTab] = useState(defaultTab || 'basic');
   const [saved, setSaved] = useState(false);
 
+  useEffect(() => {
+    if (initialData) {
+      setForm(prev => ({ ...prev, ...initialData }));
+    }
+  }, [initialData]);
+
   const metrics = calculateHealthMetrics(form);
 
   const handleChange = (field, value) => {

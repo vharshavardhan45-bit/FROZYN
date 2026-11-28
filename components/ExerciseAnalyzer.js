@@ -28,18 +28,41 @@ export function analyzePose(landmarks, exercise) {
   let totalScore = 0;
   let scoreCount = 0;
 
-  // Analyze each joint rule
+  const getOppositeJointIdx = (idx) => {
+    // MediaPipe body joints: left are odd (11..31), right are even (12..32)
+    if (idx >= 11 && idx <= 31 && idx % 2 === 1) return idx + 1;
+    if (idx >= 12 && idx <= 32 && idx % 2 === 0) return idx - 1;
+    return idx;
+  };
+
+  // Analyze each joint rule (with automatic left/right side mirroring)
   formRules.joints.forEach((rule) => {
     const [aIdx, bIdx, cIdx] = rule.points;
     const a = landmarks[aIdx];
     const b = landmarks[bIdx];
     const c = landmarks[cIdx];
 
-    // Check confidence
-    if (!a || !b || !c) return;
-    if ((a.visibility ?? 1) < 0.5 || (b.visibility ?? 1) < 0.5 || (c.visibility ?? 1) < 0.5) return;
+    const altAIdx = getOppositeJointIdx(aIdx);
+    const altBIdx = getOppositeJointIdx(bIdx);
+    const altCIdx = getOppositeJointIdx(cIdx);
+    const altA = landmarks[altAIdx];
+    const altB = landmarks[altBIdx];
+    const altC = landmarks[altCIdx];
 
-    const angle = calculateAngle(a, b, c);
+    const leftVis = ((a?.visibility ?? 0) + (b?.visibility ?? 0) + (c?.visibility ?? 0)) / 3;
+    const rightVis = ((altA?.visibility ?? 0) + (altB?.visibility ?? 0) + (altC?.visibility ?? 0)) / 3;
+
+    // Use whichever side has higher visibility
+    const useAlt = rightVis > leftVis;
+    const ptA = useAlt ? altA : a;
+    const ptB = useAlt ? altB : b;
+    const ptC = useAlt ? altC : c;
+
+    // Check confidence
+    if (!ptA || !ptB || !ptC) return;
+    if ((ptA.visibility ?? 1) < 0.4 || (ptB.visibility ?? 1) < 0.4 || (ptC.visibility ?? 1) < 0.4) return;
+
+    const angle = calculateAngle(ptA, ptB, ptC);
     angles[rule.name] = angle;
 
     // Check against both up and down ranges to determine phase and quality
@@ -62,11 +85,19 @@ export function analyzePose(landmarks, exercise) {
 
       jointScore = Math.max(0, Math.round(100 - (closestDist / maxRange) * 100));
 
-      if (jointScore >= 60) {
-        feedbackList.push({ type: 'warning', message: rule.feedback.tooHigh || 'Adjust your form.', joint: rule.name });
-      } else {
-        feedbackList.push({ type: 'bad', message: rule.feedback.tooLow || rule.feedback.tooHigh || 'Fix your form!', joint: rule.name });
-      }
+      const isAngleTooHigh = distToDown <= distToUp
+        ? angle > rule.downRange[1]
+        : angle > rule.upRange[1];
+
+      const feedbackMsg = isAngleTooHigh
+        ? (rule.feedback.tooHigh || 'Adjust your form.')
+        : (rule.feedback.tooLow || rule.feedback.tooHigh || 'Adjust your form.');
+
+      feedbackList.push({
+        type: jointScore >= 60 ? 'warning' : 'bad',
+        message: feedbackMsg,
+        joint: rule.name,
+      });
     }
 
     totalScore += jointScore;
@@ -76,10 +107,17 @@ export function analyzePose(landmarks, exercise) {
   // Check back alignment if defined
   if (formRules.backAlignment) {
     const [shoulderIdx, hipIdx] = formRules.backAlignment.points;
-    const shoulder = landmarks[shoulderIdx];
-    const hip = landmarks[hipIdx];
+    let shoulder = landmarks[shoulderIdx];
+    let hip = landmarks[hipIdx];
+    const altShoulder = landmarks[getOppositeJointIdx(shoulderIdx)];
+    const altHip = landmarks[getOppositeJointIdx(hipIdx)];
 
-    if (shoulder && hip && (shoulder.visibility ?? 1) > 0.5 && (hip.visibility ?? 1) > 0.5) {
+    if (((altShoulder?.visibility ?? 0) + (altHip?.visibility ?? 0)) > ((shoulder?.visibility ?? 0) + (hip?.visibility ?? 0))) {
+      shoulder = altShoulder;
+      hip = altHip;
+    }
+
+    if (shoulder && hip && (shoulder.visibility ?? 1) > 0.4 && (hip.visibility ?? 1) > 0.4) {
       const dx = shoulder.x - hip.x;
       const dy = shoulder.y - hip.y;
       const leanAngle = Math.abs(Math.atan2(dx, -dy) * (180 / Math.PI));

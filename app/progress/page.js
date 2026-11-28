@@ -232,7 +232,7 @@ export default function ProgressPage() {
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
                       <div>
                         <div style={{ fontWeight: 700, fontSize: '0.9rem', marginBottom: '4px' }}>
-                          {session.exercises?.map(e => EXERCISES[e.exerciseId]?.name || e.exerciseId).join(', ')}
+                          {session.exercises?.map(e => e.exerciseName || EXERCISES[e.exerciseId]?.name || e.exerciseId).filter(Boolean).join(', ')}
                         </div>
                         <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
                           {date.toLocaleDateString()} at {date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}

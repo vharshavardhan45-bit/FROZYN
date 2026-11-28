@@ -390,7 +390,7 @@ export default function PricingPage() {
                 {/* CTA Button */}
                 <div style={{ marginTop: '24px', position: 'relative', zIndex: 1 }}>
                   <Link
-                    href={plan.id === 'enterprise' ? '#' : '/workout'}
+                    href="/workout/select"
                     className={plan.highlighted ? 'btn btn-primary btn-lg' : 'btn btn-ghost btn-lg'}
                     style={{
                       width: '100%',

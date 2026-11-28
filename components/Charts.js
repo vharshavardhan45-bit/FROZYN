@@ -161,7 +161,9 @@ export function LineChart({ data, dataKey = 'score', labelKey = 'day', color = '
 export function RadialProgress({ value = 0, max = 100, size = 100, strokeWidth = 8, color = 'var(--accent-blue)', label }) {
   const radius = (size - strokeWidth) / 2;
   const circumference = radius * 2 * Math.PI;
-  const percentage = Math.min(value / max, 1);
+  const safeMax = max > 0 ? max : 100;
+  const safeValue = typeof value === 'number' && !isNaN(value) ? value : 0;
+  const percentage = Math.max(0, Math.min(safeValue / safeMax, 1));
   const strokeDasharray = `${percentage * circumference} ${circumference}`;
 
   return (

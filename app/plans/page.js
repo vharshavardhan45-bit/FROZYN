@@ -7,7 +7,7 @@ import UserProfileForm from '@/components/UserProfileForm';
 import ExerciseCard from '@/components/ExerciseCard';
 import { generateAllPlans } from '@/lib/workoutGenerator';
 import { getProfile, hasProfile, calculateHealthMetrics } from '@/lib/progressStore';
-import { EXERCISES, DIFFICULTY_MAP } from '@/lib/exercises';
+import { EXERCISES, EXERCISE_LIST, DIFFICULTY_MAP } from '@/lib/exercises';
 
 const FOCUS_OPTIONS = [
   { id: 'all', label: 'All Plans', emoji: '🏋️' },
@@ -209,7 +209,7 @@ export default function PlansPage() {
               Exercise Library
             </h2>
             <div className="grid-3">
-              {Object.values(EXERCISES).map((ex, i) => (
+              {EXERCISE_LIST.map((ex) => (
                 <div key={ex.id}>
                   <ExerciseCard exercise={ex} />
                 </div>

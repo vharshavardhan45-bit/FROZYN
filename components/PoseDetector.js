@@ -20,6 +20,7 @@ const PoseDetector = forwardRef(function PoseDetector({
   const poseLandmarkerRef = useRef(null);
   const animationFrameRef = useRef(null);
   const streamRef = useRef(null);
+  const lastTimestampRef = useRef(0);
 
   const [cameraReady, setCameraReady] = useState(false);
   const [modelLoading, setModelLoading] = useState(true);
@@ -30,34 +31,51 @@ const PoseDetector = forwardRef(function PoseDetector({
     startCamera: () => startCamera(),
   }));
 
-  // Initialize MediaPipe Pose Landmarker
+  // Initialize MediaPipe Pose Landmarker with GPU -> CPU fallback
   const initPoseLandmarker = useCallback(async () => {
     try {
       setModelLoading(true);
+      setError(null);
       const vision = await import('@mediapipe/tasks-vision');
-      const { PoseLandmarker, FilesetResolver, DrawingUtils } = vision;
+      const { PoseLandmarker, FilesetResolver } = vision;
 
       const filesetResolver = await FilesetResolver.forVisionTasks(
-        'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@latest/wasm'
+        'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.34/wasm'
       );
 
-      const landmarker = await PoseLandmarker.createFromOptions(filesetResolver, {
-        baseOptions: {
-          modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task',
-          delegate: 'GPU',
-        },
-        runningMode: 'VIDEO',
-        numPoses: 1,
-        minPoseDetectionConfidence: 0.5,
-        minPosePresenceConfidence: 0.5,
-        minTrackingConfidence: 0.5,
-      });
+      let landmarker;
+      try {
+        landmarker = await PoseLandmarker.createFromOptions(filesetResolver, {
+          baseOptions: {
+            modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task',
+            delegate: 'GPU',
+          },
+          runningMode: 'VIDEO',
+          numPoses: 1,
+          minPoseDetectionConfidence: 0.5,
+          minPosePresenceConfidence: 0.5,
+          minTrackingConfidence: 0.5,
+        });
+      } catch (gpuErr) {
+        console.warn('GPU delegate failed or unsupported, falling back to CPU:', gpuErr);
+        landmarker = await PoseLandmarker.createFromOptions(filesetResolver, {
+          baseOptions: {
+            modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task',
+            delegate: 'CPU',
+          },
+          runningMode: 'VIDEO',
+          numPoses: 1,
+          minPoseDetectionConfidence: 0.5,
+          minPosePresenceConfidence: 0.5,
+          minTrackingConfidence: 0.5,
+        });
+      }
 
       poseLandmarkerRef.current = landmarker;
       setModelLoading(false);
     } catch (err) {
       console.error('Failed to init pose landmarker:', err);
-      setError('Failed to load AI model. Please refresh the page.');
+      setError('Failed to load AI model. Please check connection and try again.');
       setModelLoading(false);
     }
   }, []);
@@ -65,6 +83,7 @@ const PoseDetector = forwardRef(function PoseDetector({
   // Start webcam
   const startCamera = useCallback(async () => {
     try {
+      setError(null);
       const stream = await navigator.mediaDevices.getUserMedia({
         video: { width: 640, height: 480, facingMode: 'user' },
         audio: false,
@@ -74,9 +93,17 @@ const PoseDetector = forwardRef(function PoseDetector({
 
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
+        videoRef.current.onloadedmetadata = () => {
+          videoRef.current.play().catch(e => console.warn('Video play error:', e));
+          setCameraReady(true);
+        };
         videoRef.current.onloadeddata = () => {
           setCameraReady(true);
         };
+        if (videoRef.current.readyState >= 2) {
+          videoRef.current.play().catch(e => console.warn('Video play error:', e));
+          setCameraReady(true);
+        }
       }
     } catch (err) {
       console.error('Camera access denied:', err);
@@ -94,8 +121,23 @@ const PoseDetector = forwardRef(function PoseDetector({
       cancelAnimationFrame(animationFrameRef.current);
       animationFrameRef.current = null;
     }
+    if (canvasRef.current) {
+      const ctx = canvasRef.current.getContext('2d');
+      if (ctx) ctx.clearRect(0, 0, canvasRef.current.width, canvasRef.current.height);
+    }
     setCameraReady(false);
   }, []);
+
+  // Retry initialization
+  const retryInit = useCallback(() => {
+    setError(null);
+    if (!poseLandmarkerRef.current) {
+      initPoseLandmarker();
+    }
+    if (isActive) {
+      startCamera();
+    }
+  }, [initPoseLandmarker, isActive, startCamera]);
 
   // Detection loop
   const detectPose = useCallback(async () => {
@@ -113,14 +155,19 @@ const PoseDetector = forwardRef(function PoseDetector({
     }
 
     // Resize canvas to match video
-    canvas.width = video.videoWidth;
-    canvas.height = video.videoHeight;
+    if (canvas.width !== video.videoWidth || canvas.height !== video.videoHeight) {
+      canvas.width = video.videoWidth;
+      canvas.height = video.videoHeight;
+    }
 
     const ctx = canvas.getContext('2d');
     ctx.clearRect(0, 0, canvas.width, canvas.height);
 
     try {
-      const timestamp = performance.now();
+      const now = performance.now();
+      const timestamp = now <= lastTimestampRef.current ? lastTimestampRef.current + 1 : now;
+      lastTimestampRef.current = timestamp;
+
       const result = poseLandmarkerRef.current.detectForVideo(video, timestamp);
 
       if (result.landmarks && result.landmarks.length > 0) {
@@ -135,7 +182,7 @@ const PoseDetector = forwardRef(function PoseDetector({
         }
       }
     } catch (err) {
-      // Silently handle detection errors
+      // Silently handle transient detection frame drops
     }
 
     animationFrameRef.current = requestAnimationFrame(detectPose);
@@ -346,7 +393,7 @@ const PoseDetector = forwardRef(function PoseDetector({
         }}>
           <div style={{ fontSize: '2.5rem' }}>📷</div>
           <div style={{ color: 'var(--accent-red)', fontWeight: 600 }}>{error}</div>
-          <button className="btn btn-ghost btn-sm" onClick={startCamera}>
+          <button className="btn btn-ghost btn-sm" onClick={retryInit}>
             Try Again
           </button>
         </div>

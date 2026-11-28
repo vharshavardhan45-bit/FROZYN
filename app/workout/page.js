@@ -1,8 +1,8 @@
 'use client';
 
-import { useState, useRef, useCallback, useEffect, Suspense } from 'react';
+import { useState, useRef, useCallback, useEffect, useMemo, Suspense } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { FiPlay, FiSquare, FiRotateCcw, FiSave, FiVolume2, FiVolumeX, FiArrowLeft, FiRepeat } from 'react-icons/fi';
+import { FiPlay, FiPause, FiSquare, FiRotateCcw, FiSave, FiVolume2, FiVolumeX, FiArrowLeft, FiRepeat, FiCheckCircle } from 'react-icons/fi';
 import PoseDetector from '@/components/PoseDetector';
 import FeedbackOverlay from '@/components/FeedbackOverlay';
 import { analyzePose, RepCounter } from '@/components/ExerciseAnalyzer';
@@ -25,6 +25,13 @@ function WorkoutContent() {
     return 'squat';
   });
 
+  // Sync selectedExercise if URL query parameter changes
+  useEffect(() => {
+    if (urlExerciseId) {
+      setSelectedExercise(urlExerciseId);
+    }
+  }, [urlExerciseId]);
+
   const [isWorkoutActive, setIsWorkoutActive] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
   const [feedback, setFeedback] = useState([]);
@@ -36,6 +43,7 @@ function WorkoutContent() {
   const [sessionComplete, setSessionComplete] = useState(false);
   const [sessionSummary, setSummary] = useState(null);
   const [manualReps, setManualReps] = useState(0);
+  const [saveSuccess, setSaveSuccess] = useState(false);
 
   const repCounterRef = useRef(null);
   const scoresRef = useRef([]);
@@ -46,12 +54,14 @@ function WorkoutContent() {
   // If the user changed the exercise, we shouldn't use the URL name anymore
   const isSelectedExerciseFromUrl = selectedExercise === urlExerciseId;
 
-  // Compute exact exercise details
-  const exercise = getExerciseData(
-    selectedExercise,
-    isSelectedExerciseFromUrl ? urlExerciseName : null,
-    isSelectedExerciseFromUrl ? urlMuscleGroup : null
-  );
+  // Compute exact exercise details with memoization
+  const exercise = useMemo(() => {
+    return getExerciseData(
+      selectedExercise,
+      isSelectedExerciseFromUrl ? urlExerciseName : null,
+      isSelectedExerciseFromUrl ? urlMuscleGroup : null
+    );
+  }, [selectedExercise, isSelectedExerciseFromUrl, urlExerciseName, urlMuscleGroup]);
 
   // Check if the current exercise has AI pose analysis
   const hasPoseAnalysis = !!exercise?.formRules;
@@ -76,15 +86,35 @@ function WorkoutContent() {
     setSessionComplete(false);
     setSummary(null);
     setManualReps(0);
+    setSaveSuccess(false);
 
+    if (timerRef.current) clearInterval(timerRef.current);
     timerRef.current = setInterval(() => {
       setDuration(prev => prev + 1);
     }, 1000);
   };
 
+  // Toggle pause/resume
+  const togglePause = () => {
+    if (isPaused) {
+      setIsPaused(false);
+      if (timerRef.current) clearInterval(timerRef.current);
+      timerRef.current = setInterval(() => {
+        setDuration(prev => prev + 1);
+      }, 1000);
+    } else {
+      setIsPaused(true);
+      if (timerRef.current) {
+        clearInterval(timerRef.current);
+        timerRef.current = null;
+      }
+    }
+  };
+
   // Stop workout
   const stopWorkout = () => {
     setIsWorkoutActive(false);
+    setIsPaused(false);
     if (timerRef.current) {
       clearInterval(timerRef.current);
       timerRef.current = null;
@@ -96,7 +126,7 @@ function WorkoutContent() {
       : 0;
 
     const finalReps = hasPoseAnalysis
-      ? (repCounterRef.current?.reps || reps)
+      ? (repCounterRef.current?.reps ?? reps)
       : manualReps;
 
     const summary = {
@@ -123,6 +153,7 @@ function WorkoutContent() {
       avgFormScore: sessionSummary.avgFormScore || 0,
       exercises: [{
         exerciseId: sessionSummary.exerciseId,
+        exerciseName: sessionSummary.exerciseName,
         reps: sessionSummary.totalReps,
         formScore: sessionSummary.avgFormScore || 0,
         duration: sessionSummary.duration,
@@ -131,6 +162,8 @@ function WorkoutContent() {
 
     setSessionComplete(false);
     setSummary(null);
+    setSaveSuccess(true);
+    setTimeout(() => setSaveSuccess(false), 4000);
   };
 
   // Reset
@@ -143,6 +176,7 @@ function WorkoutContent() {
     setScore(0);
     setFeedback([]);
     setManualReps(0);
+    setSaveSuccess(false);
   };
 
   // Handle pose detection
@@ -157,6 +191,7 @@ function WorkoutContent() {
 
     // Update rep counter
     if (repCounterRef.current && !analysis.isHold) {
+      repCounterRef.current.addScore(analysis.score);
       const repResult = repCounterRef.current.update(analysis.angles);
       setReps(repResult.reps);
       setPhase(repResult.phase);
@@ -173,7 +208,7 @@ function WorkoutContent() {
         }
       }
     }
-  }, [isWorkoutActive, isPaused, selectedExercise, audioEnabled, hasPoseAnalysis, exercise.id]);
+  }, [isWorkoutActive, isPaused, audioEnabled, hasPoseAnalysis, exercise]);
 
   // Cleanup timer on unmount
   useEffect(() => {
@@ -390,6 +425,13 @@ function WorkoutContent() {
               justifyContent: 'center',
               flexWrap: 'wrap',
             }}>
+              <button
+                className={`btn ${isPaused ? 'btn-success' : 'btn-ghost'}`}
+                onClick={togglePause}
+              >
+                {isPaused ? <FiPlay size={16} /> : <FiPause size={16} />}
+                {isPaused ? ' Resume' : ' Pause'}
+              </button>
               <button className="btn btn-danger" onClick={stopWorkout}>
                 <FiSquare size={16} /> Stop
               </button>
@@ -411,6 +453,23 @@ function WorkoutContent() {
 
         {/* Sidebar */}
         <div className="workout-sidebar">
+          {/* Save Success Alert */}
+          {saveSuccess && (
+            <div className="card-static animate-fade-in" style={{
+              background: 'rgba(34, 197, 94, 0.15)',
+              border: '1px solid rgba(34, 197, 94, 0.3)',
+              color: 'var(--accent-green)',
+              padding: '12px 16px',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '8px',
+              fontSize: '0.85rem',
+              fontWeight: 600,
+            }}>
+              <FiCheckCircle size={18} />
+              Session saved to your progress history!
+            </div>
+          )}
           {/* Session Complete Summary */}
           {sessionComplete && sessionSummary && (
             <div className="card-static" style={{

@@ -173,7 +173,7 @@ export default function Dashboard() {
                     <div style={{ fontSize: '1.2rem' }}>{exerciseNames}</div>
                     <div>
                       <div style={{ fontSize: '0.9rem', fontWeight: 600 }}>
-                        {session.exercises?.map(e => EXERCISES[e.exerciseId]?.name).join(', ') || 'Workout'}
+                        {session.exercises?.map(e => e.exerciseName || EXERCISES[e.exerciseId]?.name || e.exerciseId).filter(Boolean).join(', ') || 'Workout'}
                       </div>
                       <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>{timeAgo}</div>
                     </div>
