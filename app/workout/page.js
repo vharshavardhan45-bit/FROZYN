@@ -168,12 +168,22 @@ function WorkoutContent() {
 
   // Reset
   const resetWorkout = () => {
-    stopWorkout();
+    setIsWorkoutActive(false);
+    setIsPaused(false);
+    if (timerRef.current) {
+      clearInterval(timerRef.current);
+      timerRef.current = null;
+    }
+    if (repCounterRef.current) {
+      repCounterRef.current.reset();
+    }
+    scoresRef.current = [];
     setSessionComplete(false);
     setSummary(null);
     setDuration(0);
     setReps(0);
     setScore(0);
+    setPhase('up');
     setFeedback([]);
     setManualReps(0);
     setSaveSuccess(false);
@@ -269,7 +279,8 @@ function WorkoutContent() {
               <PoseDetector
                 ref={poseDetectorRef}
                 onPoseDetected={onPoseDetected}
-                isActive={isWorkoutActive && !isPaused}
+                isActive={isWorkoutActive}
+                isPaused={isPaused}
                 onStartExercise={startWorkout}
                 exerciseName={displayName}
                 exerciseEmoji={exercise.emoji}

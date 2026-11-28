@@ -8,9 +8,13 @@
 import { useRef, useEffect, useState, useCallback, forwardRef, useImperativeHandle } from 'react';
 import { FiPlay } from 'react-icons/fi';
 
-const PoseDetector = forwardRef(function PoseDetector({ 
-  onPoseDetected, 
-  isActive = true, 
+const WASM_CDN_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.34/wasm';
+const MODEL_URL = 'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task';
+
+const PoseDetector = forwardRef(function PoseDetector({
+  onPoseDetected,
+  isActive = true,
+  isPaused = false,
   onStartExercise,
   exerciseName,
   exerciseEmoji
@@ -22,45 +26,57 @@ const PoseDetector = forwardRef(function PoseDetector({
   const streamRef = useRef(null);
   const lastTimestampRef = useRef(0);
 
+  const mountedRef = useRef(true);
+  const isActiveRef = useRef(isActive);
+  const isPausedRef = useRef(isPaused);
+  const isStartingCameraRef = useRef(false);
+  const modelInitPromiseRef = useRef(null);
+  const delegateRef = useRef('GPU');
+  const consecutiveErrorsRef = useRef(0);
+  const onPoseDetectedRef = useRef(onPoseDetected);
+
   const [cameraReady, setCameraReady] = useState(false);
   const [modelLoading, setModelLoading] = useState(true);
-  const [error, setError] = useState(null);
+  const [cameraError, setCameraError] = useState(null);
+  const [modelError, setModelError] = useState(null);
 
-  useImperativeHandle(ref, () => ({
-    stopCamera: () => stopCamera(),
-    startCamera: () => startCamera(),
-  }));
+  useEffect(() => {
+    onPoseDetectedRef.current = onPoseDetected;
+  }, [onPoseDetected]);
 
-  // Initialize MediaPipe Pose Landmarker with GPU -> CPU fallback
-  const initPoseLandmarker = useCallback(async () => {
+  useEffect(() => {
+    isActiveRef.current = isActive;
+  }, [isActive]);
+
+  useEffect(() => {
+    isPausedRef.current = isPaused;
+  }, [isPaused]);
+
+  const createLandmarker = useCallback(async (preferredDelegate = 'GPU') => {
+    const vision = await import('@mediapipe/tasks-vision');
+    const { PoseLandmarker, FilesetResolver } = vision;
+    const filesetResolver = await FilesetResolver.forVisionTasks(WASM_CDN_URL);
+
     try {
-      setModelLoading(true);
-      setError(null);
-      const vision = await import('@mediapipe/tasks-vision');
-      const { PoseLandmarker, FilesetResolver } = vision;
-
-      const filesetResolver = await FilesetResolver.forVisionTasks(
-        'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.34/wasm'
-      );
-
-      let landmarker;
-      try {
-        landmarker = await PoseLandmarker.createFromOptions(filesetResolver, {
+      delegateRef.current = preferredDelegate;
+      return await PoseLandmarker.createFromOptions(filesetResolver, {
+        baseOptions: {
+          modelAssetPath: MODEL_URL,
+          delegate: preferredDelegate,
+        },
+        runningMode: 'VIDEO',
+        numPoses: 1,
+        minPoseDetectionConfidence: 0.5,
+        minPosePresenceConfidence: 0.5,
+        minTrackingConfidence: 0.5,
+      });
+    } catch (err) {
+      if (preferredDelegate === 'GPU') {
+        console.warn('GPU delegate failed or unsupported, falling back to CPU:', err);
+        delegateRef.current = 'CPU';
+        return await PoseLandmarker.createFromOptions(filesetResolver, {
           baseOptions: {
-            modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task',
-            delegate: 'GPU',
-          },
-          runningMode: 'VIDEO',
-          numPoses: 1,
-          minPoseDetectionConfidence: 0.5,
-          minPosePresenceConfidence: 0.5,
-          minTrackingConfidence: 0.5,
-        });
-      } catch (gpuErr) {
-        console.warn('GPU delegate failed or unsupported, falling back to CPU:', gpuErr);
-        landmarker = await PoseLandmarker.createFromOptions(filesetResolver, {
-          baseOptions: {
-            modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task',
+            modelAssetPath: MODEL_URL,
             delegate: 'CPU',
           },
           runningMode: 'VIDEO',
@@ -70,127 +86,222 @@ const PoseDetector = forwardRef(function PoseDetector({
           minTrackingConfidence: 0.5,
         });
       }
-
-      poseLandmarkerRef.current = landmarker;
-      setModelLoading(false);
-    } catch (err) {
-      console.error('Failed to init pose landmarker:', err);
-      setError('Failed to load AI model. Please check connection and try again.');
-      setModelLoading(false);
+      throw err;
     }
   }, []);
 
-  // Start webcam
-  const startCamera = useCallback(async () => {
-    try {
-      setError(null);
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { width: 640, height: 480, facingMode: 'user' },
-        audio: false,
-      });
+  // Initialize MediaPipe Pose Landmarker (safe against Strict Mode double-mount)
+  const initPoseLandmarker = useCallback(async (preferredDelegate = 'GPU') => {
+    if (poseLandmarkerRef.current) {
+      setModelLoading(false);
+      setModelError(null);
+      return poseLandmarkerRef.current;
+    }
 
-      streamRef.current = stream;
+    if (modelInitPromiseRef.current) {
+      return modelInitPromiseRef.current;
+    }
 
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream;
-        videoRef.current.onloadedmetadata = () => {
-          videoRef.current.play().catch(e => console.warn('Video play error:', e));
-          setCameraReady(true);
-        };
-        videoRef.current.onloadeddata = () => {
-          setCameraReady(true);
-        };
-        if (videoRef.current.readyState >= 2) {
-          videoRef.current.play().catch(e => console.warn('Video play error:', e));
-          setCameraReady(true);
+    setModelLoading(true);
+    setModelError(null);
+
+    const promise = (async () => {
+      try {
+        const landmarker = await createLandmarker(preferredDelegate);
+        if (!mountedRef.current) {
+          landmarker.close();
+          return null;
         }
+        poseLandmarkerRef.current = landmarker;
+        setModelLoading(false);
+        return landmarker;
+      } catch (err) {
+        console.error('Failed to init pose landmarker:', err);
+        if (mountedRef.current) {
+          setModelError('Failed to load AI posture model. Check your internet connection and try again.');
+          setModelLoading(false);
+        }
+        return null;
+      } finally {
+        modelInitPromiseRef.current = null;
       }
-    } catch (err) {
-      console.error('Camera access denied:', err);
-      setError('Camera access denied. Please allow camera permissions to use posture detection.');
-    }
-  }, []);
+    })();
 
-  // Stop webcam
+    modelInitPromiseRef.current = promise;
+    return promise;
+  }, [createLandmarker]);
+
+  // Stop webcam and clear canvas
   const stopCamera = useCallback(() => {
+    isStartingCameraRef.current = false;
+    if (animationFrameRef.current) {
+      cancelAnimationFrame(animationFrameRef.current);
+      animationFrameRef.current = null;
+    }
     if (streamRef.current) {
       streamRef.current.getTracks().forEach(track => track.stop());
       streamRef.current = null;
     }
-    if (animationFrameRef.current) {
-      cancelAnimationFrame(animationFrameRef.current);
-      animationFrameRef.current = null;
+    if (videoRef.current) {
+      videoRef.current.onloadedmetadata = null;
+      videoRef.current.onloadeddata = null;
+      videoRef.current.oncanplay = null;
+      videoRef.current.srcObject = null;
     }
     if (canvasRef.current) {
       const ctx = canvasRef.current.getContext('2d');
       if (ctx) ctx.clearRect(0, 0, canvasRef.current.width, canvasRef.current.height);
     }
-    setCameraReady(false);
+    if (mountedRef.current) {
+      setCameraReady(false);
+    }
   }, []);
 
-  // Retry initialization
-  const retryInit = useCallback(() => {
-    setError(null);
-    if (!poseLandmarkerRef.current) {
-      initPoseLandmarker();
-    }
-    if (isActive) {
-      startCamera();
-    }
-  }, [initPoseLandmarker, isActive, startCamera]);
+  // Start webcam immediately (never blocked on AI model download)
+  const startCamera = useCallback(async () => {
+    if (streamRef.current || isStartingCameraRef.current) return;
 
-  // Detection loop
-  const detectPose = useCallback(async () => {
-    if (!poseLandmarkerRef.current || !videoRef.current || !canvasRef.current || !isActive) {
-      animationFrameRef.current = requestAnimationFrame(detectPose);
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      setCameraError(
+        'Camera API is unavailable in this browser context. Open the app at http://localhost:3000 (or over HTTPS) to enable webcam access.'
+      );
       return;
     }
 
-    const video = videoRef.current;
-    const canvas = canvasRef.current;
-
-    if (video.readyState < 2) {
-      animationFrameRef.current = requestAnimationFrame(detectPose);
-      return;
-    }
-
-    // Resize canvas to match video
-    if (canvas.width !== video.videoWidth || canvas.height !== video.videoHeight) {
-      canvas.width = video.videoWidth;
-      canvas.height = video.videoHeight;
-    }
-
-    const ctx = canvas.getContext('2d');
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    isStartingCameraRef.current = true;
+    setCameraError(null);
 
     try {
-      const now = performance.now();
-      const timestamp = now <= lastTimestampRef.current ? lastTimestampRef.current + 1 : now;
-      lastTimestampRef.current = timestamp;
+      let stream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: {
+            width: { ideal: 640 },
+            height: { ideal: 480 },
+            facingMode: { ideal: 'user' },
+          },
+          audio: false,
+        });
+      } catch (constraintErr) {
+        if (
+          constraintErr?.name === 'OverconstrainedError' ||
+          constraintErr?.name === 'ConstraintNotSatisfiedError'
+        ) {
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: true,
+            audio: false,
+          });
+        } else {
+          throw constraintErr;
+        }
+      }
 
-      const result = poseLandmarkerRef.current.detectForVideo(video, timestamp);
+      // If unmounted or stopped while permission prompt was open, clean up stream immediately
+      if (!mountedRef.current || !isActiveRef.current) {
+        stream.getTracks().forEach(track => track.stop());
+        isStartingCameraRef.current = false;
+        return;
+      }
 
-      if (result.landmarks && result.landmarks.length > 0) {
-        const landmarks = result.landmarks[0];
+      streamRef.current = stream;
 
-        // Draw skeleton
-        drawSkeleton(ctx, landmarks, canvas.width, canvas.height);
+      const videoTrack = stream.getVideoTracks()[0];
+      if (videoTrack) {
+        videoTrack.onended = () => {
+          if (mountedRef.current && isActiveRef.current) {
+            setCameraReady(false);
+            streamRef.current = null;
+            setCameraError('Camera stream ended unexpectedly. Click Try Again to reconnect.');
+          }
+        };
+      }
 
-        // Notify parent
-        if (onPoseDetected) {
-          onPoseDetected(landmarks);
+      const video = videoRef.current;
+      if (video) {
+        video.srcObject = stream;
+
+        const markReady = () => {
+          if (!mountedRef.current || !isActiveRef.current) return;
+          video.play().catch(e => console.warn('Video play warning:', e));
+          if (video.videoWidth > 0 && video.videoHeight > 0) {
+            setCameraReady(true);
+            isStartingCameraRef.current = false;
+          }
+        };
+
+        video.onloadedmetadata = markReady;
+        video.onloadeddata = markReady;
+        video.oncanplay = markReady;
+
+        try {
+          await video.play();
+        } catch (playErr) {
+          console.warn('Video play attempt:', playErr);
+        }
+
+        if (video.readyState >= 2 && video.videoWidth > 0) {
+          markReady();
         }
       }
     } catch (err) {
-      // Silently handle transient detection frame drops
-    }
+      console.error('Camera access error:', err);
+      if (!mountedRef.current) return;
 
-    animationFrameRef.current = requestAnimationFrame(detectPose);
-  }, [isActive, onPoseDetected]);
+      const name = err?.name || '';
+      if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+        setCameraError(
+          'Camera permission was denied. Click the camera/lock icon in your browser address bar to allow camera access, then click Try Again.'
+        );
+      } else if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+        setCameraError(
+          'No webcam was detected on this device. Connect a camera and click Try Again.'
+        );
+      } else if (name === 'NotReadableError' || name === 'TrackStartError') {
+        setCameraError(
+          'Your camera is currently in use by another application or browser tab. Close other apps using the camera and click Try Again.'
+        );
+      } else if (name === 'SecurityError') {
+        setCameraError(
+          'Camera access blocked by browser security policy. Open the app via http://localhost:3000 or HTTPS.'
+        );
+      } else {
+        setCameraError(
+          `Unable to start camera (${err?.message || name || 'unknown error'}). Click Try Again.`
+        );
+      }
+    } finally {
+      isStartingCameraRef.current = false;
+    }
+  }, []);
+
+  useImperativeHandle(ref, () => ({
+    stopCamera: () => stopCamera(),
+    startCamera: () => startCamera(),
+  }), [stopCamera, startCamera]);
+
+  // Retry initialization from user gesture
+  const retryInit = useCallback(() => {
+    setCameraError(null);
+    setModelError(null);
+    if (!poseLandmarkerRef.current) {
+      initPoseLandmarker('GPU');
+    }
+    if (isActiveRef.current) {
+      startCamera();
+    }
+  }, [initPoseLandmarker, startCamera]);
+
+  // Handle Start Exercise click directly inside user gesture
+  const handleStartClick = () => {
+    isActiveRef.current = true;
+    if (onStartExercise) {
+      onStartExercise();
+    }
+    startCamera();
+  };
 
   // Draw skeleton overlay
-  const drawSkeleton = (ctx, landmarks, width, height) => {
-    // Connection pairs for body skeleton
+  const drawSkeleton = useCallback((ctx, landmarks, width, height) => {
     const connections = [
       // Torso
       [11, 12], [11, 23], [12, 24], [23, 24],
@@ -207,8 +318,7 @@ const PoseDetector = forwardRef(function PoseDetector({
       [0, 4], [4, 5], [5, 6], [6, 8],
     ];
 
-    // Draw connections
-    ctx.strokeStyle = 'rgba(79, 125, 249, 0.7)';
+    ctx.strokeStyle = 'rgba(79, 125, 249, 0.75)';
     ctx.lineWidth = 3;
     ctx.lineCap = 'round';
 
@@ -224,7 +334,6 @@ const PoseDetector = forwardRef(function PoseDetector({
       ctx.stroke();
     });
 
-    // Draw landmarks
     landmarks.forEach((lm, idx) => {
       if ((lm.visibility ?? 1) < 0.4) return;
 
@@ -245,40 +354,123 @@ const PoseDetector = forwardRef(function PoseDetector({
         ctx.stroke();
       }
     });
-  };
+  }, []);
 
-  // Initialize
+  // Detection loop
+  const detectPose = useCallback(() => {
+    if (!mountedRef.current || !isActiveRef.current) return;
+
+    const video = videoRef.current;
+    const canvas = canvasRef.current;
+    const landmarker = poseLandmarkerRef.current;
+
+    if (!video || !canvas) {
+      animationFrameRef.current = requestAnimationFrame(detectPose);
+      return;
+    }
+
+    if (video.paused && video.srcObject) {
+      video.play().catch(() => {});
+    }
+
+    if (isPausedRef.current || !landmarker || video.readyState < 2 || video.videoWidth === 0 || video.videoHeight === 0) {
+      if (isPausedRef.current) {
+        const ctx = canvas.getContext('2d');
+        if (ctx) ctx.clearRect(0, 0, canvas.width, canvas.height);
+      }
+      animationFrameRef.current = requestAnimationFrame(detectPose);
+      return;
+    }
+
+    if (canvas.width !== video.videoWidth || canvas.height !== video.videoHeight) {
+      canvas.width = video.videoWidth;
+      canvas.height = video.videoHeight;
+    }
+
+    const ctx = canvas.getContext('2d');
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    try {
+      const now = performance.now();
+      const timestamp = now <= lastTimestampRef.current ? lastTimestampRef.current + 1 : now;
+      lastTimestampRef.current = timestamp;
+
+      const result = landmarker.detectForVideo(video, timestamp);
+      consecutiveErrorsRef.current = 0;
+
+      if (result.landmarks && result.landmarks.length > 0) {
+        const landmarks = result.landmarks[0];
+        drawSkeleton(ctx, landmarks, canvas.width, canvas.height);
+        if (onPoseDetectedRef.current) {
+          onPoseDetectedRef.current(landmarks);
+        }
+      }
+    } catch (err) {
+      consecutiveErrorsRef.current += 1;
+      if (consecutiveErrorsRef.current === 1) {
+        console.warn('Pose detection frame error:', err);
+      }
+      // Runtime fallback from GPU to CPU if WebGL delegate fails on video frames
+      if (consecutiveErrorsRef.current >= 10 && delegateRef.current === 'GPU') {
+        consecutiveErrorsRef.current = 0;
+        const oldLandmarker = poseLandmarkerRef.current;
+        poseLandmarkerRef.current = null;
+        if (oldLandmarker) {
+          try { oldLandmarker.close(); } catch {}
+        }
+        initPoseLandmarker('CPU');
+      }
+    }
+
+    animationFrameRef.current = requestAnimationFrame(detectPose);
+  }, [drawSkeleton, initPoseLandmarker]);
+
+  // Mount / unmount lifecycle
   useEffect(() => {
-    initPoseLandmarker();
+    mountedRef.current = true;
+    initPoseLandmarker('GPU');
+
     return () => {
+      mountedRef.current = false;
       stopCamera();
       if (poseLandmarkerRef.current) {
-        poseLandmarkerRef.current.close();
+        try {
+          poseLandmarkerRef.current.close();
+        } catch {}
+        poseLandmarkerRef.current = null;
       }
     };
   }, [initPoseLandmarker, stopCamera]);
 
-  // Start camera when model is ready and component is active
+  // Manage camera activation when isActive toggles
   useEffect(() => {
-    if (!modelLoading && isActive && !cameraReady) {
-      startCamera();
-    }
-    if (!isActive) {
+    if (isActive) {
+      if (!streamRef.current && !isStartingCameraRef.current && !cameraError) {
+        startCamera();
+      }
+    } else {
       stopCamera();
+      setCameraError(null);
     }
-  }, [modelLoading, isActive, startCamera, stopCamera, cameraReady]);
+  }, [isActive, startCamera, stopCamera, cameraError]);
 
-  // Start detection loop when camera is ready
+  // Manage detection loop when camera is ready
   useEffect(() => {
-    if (cameraReady && !modelLoading) {
+    if (isActive && cameraReady) {
+      if (animationFrameRef.current) {
+        cancelAnimationFrame(animationFrameRef.current);
+      }
       animationFrameRef.current = requestAnimationFrame(detectPose);
     }
     return () => {
       if (animationFrameRef.current) {
         cancelAnimationFrame(animationFrameRef.current);
+        animationFrameRef.current = null;
       }
     };
-  }, [cameraReady, modelLoading, detectPose]);
+  }, [isActive, cameraReady, detectPose]);
+
+  const activeError = cameraError || (isActive ? modelError : null);
 
   return (
     <div className="video-wrapper">
@@ -287,12 +479,15 @@ const PoseDetector = forwardRef(function PoseDetector({
         autoPlay
         playsInline
         muted
-        style={{ display: cameraReady ? 'block' : 'none' }}
+        style={{
+          opacity: cameraReady ? 1 : 0,
+          pointerEvents: cameraReady ? 'auto' : 'none',
+        }}
       />
       <canvas ref={canvasRef} />
 
-      {/* Idle state: Start Exercise button overlay (shown before user clicks Start) */}
-      {!isActive && !error && (
+      {/* Idle state: Start Exercise button overlay */}
+      {!isActive && !activeError && (
         <div style={{
           position: 'absolute',
           inset: 0,
@@ -311,12 +506,12 @@ const PoseDetector = forwardRef(function PoseDetector({
             {exerciseEmoji || '🏋️'}
           </div>
           <div>
-            <h3 style={{ 
+            <h3 style={{
               fontFamily: 'var(--font-display)',
-              fontSize: '1.25rem', 
-              fontWeight: 700, 
-              color: 'var(--text-primary)', 
-              marginBottom: '6px' 
+              fontSize: '1.25rem',
+              fontWeight: 700,
+              color: 'var(--text-primary)',
+              marginBottom: '6px'
             }}>
               {exerciseName || 'Ready to Start Exercise'}
             </h3>
@@ -327,7 +522,7 @@ const PoseDetector = forwardRef(function PoseDetector({
           {onStartExercise && (
             <button
               className="btn btn-primary btn-lg"
-              onClick={onStartExercise}
+              onClick={handleStartClick}
               style={{
                 marginTop: '8px',
                 padding: '12px 28px',
@@ -349,8 +544,8 @@ const PoseDetector = forwardRef(function PoseDetector({
         </div>
       )}
 
-      {/* Loading state: Shown AFTER user clicks Start Exercise while camera/model connects */}
-      {isActive && (modelLoading || (!cameraReady && !error)) && (
+      {/* Starting camera spinner (only while waiting for webcam stream) */}
+      {isActive && !cameraReady && !activeError && (
         <div style={{
           position: 'absolute',
           inset: 0,
@@ -371,13 +566,75 @@ const PoseDetector = forwardRef(function PoseDetector({
             animation: 'spin 1s linear infinite',
           }} />
           <div style={{ color: '#e2e8f0', fontSize: '0.95rem', fontWeight: 500 }}>
-            {modelLoading ? 'Loading AI model...' : 'Starting camera...'}
+            Starting camera...
+          </div>
+          <div style={{ color: '#94a3b8', fontSize: '0.8rem' }}>
+            Please allow camera permission if prompted by your browser
+          </div>
+        </div>
+      )}
+
+      {/* Non-blocking pill when camera is live and AI model is still loading */}
+      {isActive && cameraReady && modelLoading && !activeError && (
+        <div style={{
+          position: 'absolute',
+          top: '16px',
+          left: '50%',
+          transform: 'translateX(-50%)',
+          padding: '6px 16px',
+          borderRadius: 'var(--radius-full)',
+          background: 'rgba(10, 10, 18, 0.78)',
+          border: '1px solid rgba(0, 180, 216, 0.4)',
+          color: '#e2e8f0',
+          fontSize: '0.8rem',
+          fontWeight: 600,
+          display: 'flex',
+          alignItems: 'center',
+          gap: '8px',
+          zIndex: 12,
+        }}>
+          <span style={{
+            width: '12px',
+            height: '12px',
+            border: '2px solid rgba(255,255,255,0.2)',
+            borderTopColor: '#00b4d8',
+            borderRadius: '50%',
+            display: 'inline-block',
+            animation: 'spin 1s linear infinite',
+          }} />
+          Loading AI posture model...
+        </div>
+      )}
+
+      {/* Paused overlay */}
+      {isActive && isPaused && cameraReady && !activeError && (
+        <div style={{
+          position: 'absolute',
+          inset: 0,
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          background: 'rgba(10, 10, 18, 0.55)',
+          backdropFilter: 'blur(4px)',
+          zIndex: 8,
+        }}>
+          <div style={{
+            padding: '10px 24px',
+            borderRadius: 'var(--radius-full)',
+            background: 'rgba(15, 23, 42, 0.85)',
+            border: '1px solid rgba(255,255,255,0.15)',
+            color: '#fff',
+            fontWeight: 700,
+            fontSize: '1rem',
+            letterSpacing: '0.05em',
+          }}>
+            PAUSED
           </div>
         </div>
       )}
 
       {/* Error state */}
-      {error && (
+      {activeError && (
         <div style={{
           position: 'absolute',
           inset: 0,
@@ -389,11 +646,13 @@ const PoseDetector = forwardRef(function PoseDetector({
           gap: '12px',
           padding: '24px',
           textAlign: 'center',
-          zIndex: 5,
+          zIndex: 15,
         }}>
           <div style={{ fontSize: '2.5rem' }}>📷</div>
-          <div style={{ color: 'var(--accent-red)', fontWeight: 600 }}>{error}</div>
-          <button className="btn btn-ghost btn-sm" onClick={retryInit}>
+          <div style={{ color: 'var(--accent-red)', fontWeight: 600, maxWidth: '420px', lineHeight: 1.5 }}>
+            {activeError}
+          </div>
+          <button className="btn btn-primary btn-sm" onClick={retryInit}>
             Try Again
           </button>
         </div>
